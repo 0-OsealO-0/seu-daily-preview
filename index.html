@@ -1,0 +1,38 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f6f6ef"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self';style-src 'unsafe-inline';connect-src https://seu-daily.xianjian.workers.dev/ https://vntvofurmugffhqvcjyz.supabase.co/auth/v1/health; object-src 'none';base-uri 'none'">
+<link rel="manifest" href="app.webmanifest"><link rel="apple-touch-icon" href="icon.png"><title>东南日课</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:540px;background:#f6f6ef;color:#183f39;font:16px -apple-system,"Microsoft YaHei",sans-serif;padding:calc(18px + env(safe-area-inset-top)) 18px calc(48px + env(safe-area-inset-bottom))}
+header,nav,form,label,section{display:flex;align-items:center;justify-content:space-between;gap:9px}
+small,p,summary{font-size:13px;color:#506d65;line-height:1.7}
+strong{font: bold 23px STSong,serif;letter-spacing:2px}
+article{background:linear-gradient(125deg,#104940,#39827a);border-radius:24px;position:relative;overflow:hidden;color:white;padding:23px;margin:20px 0;min-height:173px}
+svg{position:absolute;width:85%;right:-12%;bottom:0}article div{position:relative;text-shadow:0 1px 4px #164943}
+b{font:46px Georgia;display:block;margin:10px 0}button,input{font:inherit;color:inherit;background:white;border:0;padding:12px;border-radius:14px;min-height:46px;min-width:0}
+button{cursor:pointer}button[type=submit],#apply{background:#166456;color:white}input{flex:1;width:0}
+nav button{flex:1}nav input{flex:3;width:55%;text-align:center}h2{font-size:18px;margin:26px 0 15px}
+label{padding:16px;background:white;margin:7px 0;border-radius:15px;justify-content:flex-start;overflow-wrap:anywhere}
+label input{flex:none;width:22px;height:22px;min-height:0;accent-color:#177363}label:has(:checked) span{text-decoration:line-through;color:#687772}
+label small{display:block}form{margin:15px 0}details{border-top:1px solid #d8e3da;margin-top:22px;padding-top:14px}summary{font-size:15px;cursor:pointer}#file{width:100%;font-size:14px}#preview{white-space:pre-wrap;overflow-wrap:anywhere}
+
+#cloud{background:white;border-radius:17px;padding:14px;margin-top:14px}
+#cloud summary{font-weight:bold;color:#156555}
+#cloud input{width:100%;background:#f3f6f4;margin:4px 0}
+#cloud button{background:#e4f1eb;margin:4px 3px 4px 0}
+#cloud #commit,#cloud #login{background:#166456;color:white}
+#cloud p,#diff{overflow-wrap:anywhere;white-space:pre-wrap}
+#diff label{padding:9px;background:#f6f6ef}
+</style>
+<header><strong>日课 · 测试</strong><small id="state">本机草稿</small></header>
+<article><div id="day"></div><div><b id="count"></b>已完成 / 当日计划</div></article>
+<nav><button id="prev" aria-label="前一天">‹</button><input type="date" id="date" aria-label="选择日期"><button id="next" aria-label="后一天">›</button><button id="today">今天</button></nav>
+<h2>学习计划</h2><main></main>
+<form><input id="title" required maxlength="180" placeholder="添加本机任务" aria-label="任务名称"><button type="submit">添加</button></form>
+<p role="status" id="msg"></p>
+
+<p>独立测试版 · 仅用模拟任务，不要填写个人信息。不会同步到正式版。</p>
+<button id="probe">检测正式站与登录服务</button>
+<p id="result" role="status">请分别用 Wi-Fi 和流量打开此页并检测。检测仅判断网络响应，不验证账号。</p>
+<script src="art.js"></script><script src="app.js"></script></html>
