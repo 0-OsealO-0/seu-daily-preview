@@ -1,0 +1,137 @@
+;(()=>{
+ const cfg=window.dayCloud
+ if(!cfg?.url)return
+ const ui=id=>document.getElementById(id)
+ const note=s=>ui('notice').textContent=s
+ let user=null,token='',epoch=0,proposal=null
+ function reset(){
+  epoch++;proposal=null;ui('diff').replaceChildren();ui('commit').hidden=true
+  if(user)note('请对比当前日期，确认后才会同步。')
+ }
+ window.resetComparison=reset
+ function session(){
+  reset()
+  ui('badge').textContent=user?'已登录':'未登录'
+  ui('auth').hidden=!!user;ui('actions').hidden=!user
+  if(!user)note('仅限已有账号。登录后按日期核对。离线修改会留在本机。')
+ }
+ session()
+ async function api(path,body){
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000)
+  try{
+   const headers={apikey:cfg.public,'Content-Type':'application/json'}
+   if(token)headers.Authorization='Bearer '+token
+   const r=await fetch(cfg.url+path,{headers,method:body?'POST':'GET',body:body&&JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:ctrl.signal})
+   if(!r.ok)throw Error(String(r.status))
+   return r.status===201||r.status===204?null:r.json()
+  }finally{clearTimeout(timer)}
+ }
+ function bind(id,handler){
+  ui(id).onclick=async()=>{
+   const ticket=epoch
+   for(const b of ui('cloud').querySelectorAll('button'))b.disabled=true
+   try{await handler(ticket)}
+   catch(e){
+    if(ticket!==epoch)return
+    reset()
+    if(e.message==='401'){token='';user=null;session()}
+    note(e.message==='409'?'另一台设备已更新，请重新对比。':e.message==='owner'?'本机已关联另一个账号，请使用原账号。':e.message==='401'?'登录失效，请重新登录。':e.message==='429'?'请求过于频繁，请稍后再试。':id==='sendCode'?'发送失败，请检查网络或邮件服务。':id==='login'?'请核对邮箱、验证码和网络。':'未能确认同步结果。请检查网络并重新对比，本机修改仍保留。')
+   }finally{for(const b of ui('cloud').querySelectorAll('button'))b.disabled=false}
+  }
+ }
+ bind('sendCode',async ticket=>{
+  const email=ui('email').value.trim()
+  if(!email||!ui('email').checkValidity()){note('请填写有效邮箱。');return}
+  const verifier=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('')
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))
+  const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+  const redirect=location.origin+location.pathname
+  await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
+  localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,expires:Date.now()+3600000}))
+  note('请查看已注册邮箱，用当前浏览器打开最新登录链接。')
+ })
+ async function receive(code){
+  const pending=JSON.parse(localStorage.getItem('seu.pages.pending')||'null')
+  if(!pending||pending.expires<Date.now())throw Error('browser')
+  const data=await api('/auth/v1/token?grant_type=pkce',{auth_code:code,code_verifier:pending.verifier})
+  localStorage.removeItem('seu.pages.pending')
+  if(!data?.user?.id||!data.access_token)throw Error()
+  const owner=localStorage.getItem('seu.pages.owner')
+  if(owner&&owner!==data.user.id)throw Error('owner')
+  localStorage.setItem('seu.pages.owner',data.user.id)
+  user=data.user.id;token=data.access_token;session()
+ }
+ const redirectParams=new URLSearchParams(location.search)
+ const code=redirectParams.get('code')
+ if(code||redirectParams.has('error')||location.hash.includes('error=')){
+  history.replaceState(null,'',location.pathname)
+  if(!code)note('链接失效，请重新发送。')
+  else{
+   ui('sendCode').disabled=true
+   note('正在确认登录…')
+   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'请用请求邮件的浏览器打开链接，或重新发送。':'登录失败，请核对网络并重新发送链接。')).finally(()=>ui('sendCode').disabled=false)
+  }
+ }
+ bind('logout',async()=>{
+  const revoke=api('/auth/v1/logout?scope=local',{}).catch(()=>null)
+  token='';user=null;session();ui('email').value=''
+  await revoke
+ })
+ const path='/rest/v1/day_versions'
+ function normalize(list){
+  if(!Array.isArray(list)||list.length>500)throw Error()
+  const map=new Map()
+  for(const x of list){
+   if(!x||typeof x.id!=='string'||!x.id||map.has(x.id)||typeof x.done!=='boolean'||typeof x.title!=='string'||!x.title.trim()||typeof (x.time??'')!=='string')throw Error()
+   map.set(x.id,{id:x.id,title:x.title,time:x.time??'',done:x.done})
+  }
+  return map
+ }
+ const equal=(a,b)=>JSON.stringify(a)===JSON.stringify(b)
+ const describe=x=>(x.done?'已完成':'待完成')+' '+x.time+' '+x.title
+ bind('compare',async ticket=>{
+  const day=date.value
+  if(!rows||localStorage.getItem(key)!==raw){load(day);return}
+  note('正在读取云端…')
+  const remote=await api(path+'?select=rev,tasks&day=eq.'+encodeURIComponent(day)+'&order=rev.desc&limit=1')
+  if(ticket!==epoch)return
+  if(!Array.isArray(remote))throw Error()
+  const {rev,tasks}=remote[0]||{rev:0,tasks:[]}
+  const local=normalize(rows),server=normalize(tasks),merged=new Map(server)
+  const panel=ui('diff');panel.replaceChildren()
+  let conflicts=0
+  for(const id of new Set([...server.keys(),...local.keys()])){
+   const a=local.get(id),b=server.get(id)
+   if(equal(a,b))continue
+   const line=document.createElement('p');panel.append(line)
+   if(!a||!b){
+    line.textContent=(a?'↑ 上传  ':'↓ 下载  ')+describe(a||b)
+    merged.set(id,a||b);continue
+   }
+   line.textContent='两端内容不同，请选择要保留的版本'
+   const group='choice'+conflicts++
+   for(const x of [a,b]){
+    const label=document.createElement('label'),r=document.createElement('input')
+    r.type='radio';r.name=group
+    r.onchange=()=>{merged.set(id,x);ui('commit').disabled=false}
+    label.append(r,(x===a?'本机 ':'云端 ')+describe(x));line.append(label)
+   }
+  }
+  proposal={day,rev,merged,server,conflicts}
+  ui('commit').hidden=!panel.childElementCount
+  note(day+' · 云端版本 '+rev+(panel.childElementCount?' · 请核对以下变动':' · 两端一致'))
+ })
+ bind('commit',async ticket=>{
+  const p=proposal
+  if(!p||p.day!==date.value||localStorage.getItem(key)!==raw){load(date.value);return}
+  if(ui('diff').querySelectorAll(':checked').length!==p.conflicts){note('请为每一项差异选择一个版本。');return}
+  const tasks=[...p.merged.values()]
+  normalize(tasks)
+  if(!equal(tasks,[...p.server.values()]))await api(path,{day:p.day,rev:p.rev+1,tasks})
+  if(ticket!==epoch)return
+  if(save(tasks))note(p.day+' · 已合并 '+tasks.length+' 项。')
+ })
+ window.addEventListener('storage',e=>{if(e.key===key||!e.key)load(date.value)})
+ window.addEventListener('online',()=>{if(user){reset();note('网络已恢复，请对比当天计划。')}})
+})()
+

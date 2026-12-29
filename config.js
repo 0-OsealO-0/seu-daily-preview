@@ -1,0 +1,1 @@
+window.dayCloud={"url": "https://vntvofurmugffhqvcjyz.supabase.co", "public": "sb_publishable_5fqcRhhgH0nX0tp5E366Lg_4gxC68gx"}
