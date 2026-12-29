@@ -22,7 +22,14 @@
    const headers={apikey:cfg.public,'Content-Type':'application/json'}
    if(token)headers.Authorization='Bearer '+token
    const r=await fetch(cfg.url+path,{headers,method:body?'POST':'GET',body:body&&JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:ctrl.signal})
-   if(!r.ok)throw Error(String(r.status))
+   if(!r.ok){
+    const info=await r.json().catch(()=>({}))
+    const error=Error(String(r.status))
+    const reason=info?.error_code||info?.code
+    error.reason=/^[a-z_]{3,55}$/.test(reason||'')?reason:''
+    throw error
+   }
+   if(path.startsWith('/auth/v1/otp?'))return null
    return r.status===201||r.status===204?null:r.json()
   }finally{clearTimeout(timer)}
  }
@@ -34,18 +41,40 @@
    catch(e){
     if(ticket!==epoch)return
     reset()
+    if(id==='sendCode'||id==='checkAuth'){
+     const reason=e.reason||''
+     const status=/^[0-9]{3}$/.test(e.message)?e.message:''
+     const tips={
+      email_address_not_authorized:'邮件服务限制了该收件地址，需检查项目发信配置。',
+      email_address_invalid:'请核对邮箱拼写。',
+      otp_disabled:'项目未开启邮件登录。',
+      signup_disabled:'请使用已创建工作台账号的邮箱。',
+      over_email_send_rate_limit:'发信额度暂时用尽，请稍后再试。',
+      validation_failed:'登录请求未通过校验，请核对邮箱。'
+     }
+     const hint=tips[reason]||(status==='429'?'请求过于频繁，请稍后再试。':status?'登录服务拒绝了请求。':e.name==='AbortError'?'连接超时，先检查收件箱。':e.name==='TypeError'?'未收到登录服务响应，请检测连接。':'浏览器无法完成操作，请检查网站存储权限。')
+     note(hint+'（'+[status,reason].filter(Boolean).join(' / ').concat(status?'':e.name)+'）')
+     return
+    }
     if(e.message==='401'){token='';user=null;session()}
     note(e.message==='409'?'另一台设备已更新，请重新对比。':e.message==='owner'?'本机已关联另一个账号，请使用原账号。':e.message==='401'?'登录失效，请重新登录。':e.message==='429'?'请求过于频繁，请稍后再试。':id==='sendCode'?'发送失败，请检查网络或邮件服务。':id==='login'?'请核对邮箱、验证码和网络。':'未能确认同步结果。请检查网络并重新对比，本机修改仍保留。')
    }finally{for(const b of ui('cloud').querySelectorAll('button'))b.disabled=false}
   }
  }
+ bind('checkAuth',async()=>{
+  note('正在检测，不会发邮件…')
+  const settings=await api('/auth/v1/settings')
+  note(settings?.external?.email===true?'登录服务可达，邮箱登录已启用。收信仍需单独验证。':'服务可达，未确认邮箱登录已启用。')
+ })
  bind('sendCode',async ticket=>{
   const email=ui('email').value.trim()
   if(!email||!ui('email').checkValidity()){note('请填写有效邮箱。');return}
   const verifier=Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,'0')).join('')
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))
   const challenge=btoa(String.fromCharCode(...new Uint8Array(digest))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
-  const redirect=location.origin+location.pathname
+  const redirect=new URL('./',location.href).href
+  localStorage.setItem('seu.pages.check','1');localStorage.removeItem('seu.pages.check')
+  note('正在请求登录邮件…')
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
   localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,expires:Date.now()+3600000}))
   note('请查看已注册邮箱，用当前浏览器打开最新登录链接。')
