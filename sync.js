@@ -17,16 +17,64 @@
  }
  const store='seu.pages.tab'
  const pendingKey='seu.pages.pending'
- let channel,expiry
+ const saved='seu.pages.remember',cool='seu.pages.cool'
+ let channel,expiry,until=0,persistent=false,busy=false
+ function cooldown(){
+  const sec=Math.ceil((Number(localStorage.getItem(cool)||0)-Date.now())/1000)
+  ui('sendCode').disabled=busy||sec>0
+  ui('sendCode').textContent=sec>0?'稍后重发 · '+Math.ceil(sec/60)+' 分钟':'发送登录链接'
+ }
+ function waitMail(seconds){
+  localStorage.setItem(cool,String(Date.now()+seconds*1000));cooldown()
+ }
  function clearTab(){
-  clearTimeout(expiry);sessionStorage.removeItem(store);user=null;token='';session()
+  clearTimeout(expiry);sessionStorage.removeItem(store);user=null;token='';until=0;persistent=false;session()
  }
  function enter(data){
-  if(!data?.uid||!data.access||!(data.until>Date.now())||data.uid!==localStorage.getItem('seu.pages.owner'))return
-  user=data.uid;token=data.access;sessionStorage.setItem(store,JSON.stringify(data))
-  clearTimeout(expiry);expiry=setTimeout(clearTab,data.until-Date.now())
-  session();note('已登录，可对比当天计划。')
+  if(!data?.uid||!data.access||data.uid!==localStorage.getItem('seu.pages.owner'))return
+  const keep=!!data.refresh
+  if(!keep&&!(data.until>Date.now()))return
+  const first=!user
+  user=data.uid;token=data.access;until=data.until;persistent=keep
+  if(keep)sessionStorage.removeItem(store)
+  else sessionStorage.setItem(store,JSON.stringify(data))
+  clearTimeout(expiry)
+  if(!keep)expiry=setTimeout(clearTab,until-Date.now())
+  if(first){session();note(keep?'已记住登录，可对比当天计划。':'当前标签页已登录。')}
+  ui('badge').textContent=until<=Date.now()?'待续期':keep?'已登录 · 已记住':'已登录'
  }
+ async function renew(force=false){
+  if(!persistent)return
+  const update=async()=>{
+   const data=JSON.parse(localStorage.getItem(saved))
+   if(!data||data.uid!==user){clearTab();throw Error('401')}
+   if(data.until>Date.now()+60000&&(!force||data.access!==token)){enter(data);return}
+   const stamp=localStorage.getItem('seu.pages.logout')
+   try{
+    const r=await api('/auth/v1/token?grant_type=refresh_token',{refresh_token:data.refresh})
+    if(stamp!==localStorage.getItem('seu.pages.logout')||!persistent||localStorage.getItem(saved)!==JSON.stringify(data))throw Error('changed')
+    if(r?.user?.id!==data.uid||!r.access_token||!r.refresh_token)throw Error('invalid')
+    const next={uid:data.uid,access:r.access_token,refresh:r.refresh_token,until:Date.now()+Number(r.expires_in||3600)*1000}
+    localStorage.setItem(saved,JSON.stringify(next));enter(next)
+   }catch(e){
+    if(['refresh_token_not_found','refresh_token_already_used','session_not_found','session_expired','user_not_found'].includes(e.reason)&&localStorage.getItem(saved)===JSON.stringify(data)){
+     localStorage.removeItem(saved);clearTab();throw Error('401')
+    }
+    throw e
+   }
+  }
+  if(navigator.locks)return navigator.locks.request(saved,update)
+  return update()
+ }
+ function wake(){
+  if(persistent&&!busy&&until<Date.now()+60000&&document.visibilityState!=='hidden')
+   renew().catch(()=>{if(user){ui('badge').textContent='待续期';note('暂时无法续期，联网后点对比重试，无需重发邮件。')}else note('登录已失效，请重新登录。')})
+ }
+ document.addEventListener('visibilitychange',wake)
+ window.addEventListener('pageshow',wake)
+ window.addEventListener('online',wake)
+ setInterval(wake,60000)
+ setInterval(cooldown,1000)
  function listen(v){
   channel?.close()
   if(!window.BroadcastChannel)return
@@ -35,7 +83,7 @@
  }
  session()
  try{
-  enter(JSON.parse(sessionStorage.getItem(store)))
+  cooldown();enter(JSON.parse(localStorage.getItem(saved)||sessionStorage.getItem(store)))
   const waiting=JSON.parse(localStorage.getItem(pendingKey))
   if(!user&&waiting?.expires>Date.now())listen(waiting.verifier)
  }catch{}
@@ -43,12 +91,13 @@
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000)
   try{
    const headers={apikey:cfg.public,'Content-Type':'application/json'}
-   if(token)headers.Authorization='Bearer '+token
+   if(token&&!path.startsWith('/auth/v1/token'))headers.Authorization='Bearer '+token
    const r=await fetch(cfg.url+path,{headers,method:body?'POST':'GET',body:body&&JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error',signal:ctrl.signal})
    if(!r.ok){
     const info=await r.json().catch(()=>({}))
     const error=Error(String(r.status))
     const reason=info?.error_code||info?.code
+    error.retry=Number(r.headers.get('Retry-After'))
     error.reason=/^[a-z_]{3,55}$/.test(reason||'')?reason:''
     throw error
    }
@@ -58,15 +107,24 @@
  }
  function bind(id,handler){
   ui(id).onclick=async()=>{
+   if(busy)return
+   busy=true
    const ticket=epoch
    for(const b of ui('cloud').querySelectorAll('button'))b.disabled=true
-   try{await handler(ticket)}
+   try{
+    if(['compare','commit'].includes(id)){
+     await renew()
+     if(epoch!==ticket||!user)return
+    }
+    await handler(ticket)
+   }
    catch(e){
     if(ticket!==epoch)return
     reset()
     if(id==='sendCode'||id==='checkAuth'){
      const reason=e.reason||''
      const status=/^[0-9]{3}$/.test(e.message)?e.message:''
+     if(id==='sendCode'&&(status==='429'||reason==='over_email_send_rate_limit'))waitMail(e.retry>0?e.retry:reason==='over_email_send_rate_limit'?3600:60)
      const tips={
       email_address_not_authorized:'邮件服务限制了该收件地址，需检查项目发信配置。',
       email_address_invalid:'请核对邮箱拼写。',
@@ -79,9 +137,13 @@
      note(hint+'（'+[status,reason].filter(Boolean).join(' / ').concat(status?'':e.name)+'）')
      return
     }
+    if(e.message==='401'&&persistent){
+     try{await renew(true);note('已续期，请重新对比。')}catch{note(user?'续期未完成，稍后再试。':'请重新登录。')}
+     return
+    }
     if(e.message==='401'){clearTab()}
     note(e.message==='409'?'另一台设备已更新，请重新对比。':e.message==='owner'?'本机已关联另一个账号，请使用原账号。':e.message==='401'?'登录失效，请重新登录。':e.message==='429'?'请求过于频繁，请稍后再试。':id==='sendCode'?'发送失败，请检查网络或邮件服务。':id==='login'?'请核对邮箱、验证码和网络。':'未能确认同步结果。请检查网络并重新对比，本机修改仍保留。')
-   }finally{for(const b of ui('cloud').querySelectorAll('button'))b.disabled=false}
+   }finally{for(const b of ui('cloud').querySelectorAll('button'))b.disabled=false;busy=false;cooldown()}
   }
  }
  bind('checkAuth',async()=>{
@@ -99,8 +161,8 @@
   localStorage.setItem('seu.pages.check','1');localStorage.removeItem('seu.pages.check')
   note('正在请求登录邮件…')
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
-  localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,expires:Date.now()+3600000}))
-  listen(verifier)
+  localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,keep:ui('remember').checked,expires:Date.now()+3600000}))
+  waitMail(60);listen(verifier)
   note('请查看已注册邮箱。在发起登录的浏览器打开邮件链接。')
  })
  async function receive(code){
@@ -113,9 +175,14 @@
   if(owner&&owner!==data.user.id)throw Error('owner')
   localStorage.setItem('seu.pages.owner',data.user.id)
   const state={uid:data.user.id,access:data.access_token,until:Date.now()+Math.min(3600,Number(data.expires_in)||3600)*1000}
+  if(pending.keep&&data.refresh_token){
+   state.refresh=data.refresh_token
+   localStorage.setItem(saved,JSON.stringify(state))
+  }
+  localStorage.removeItem(cool)
   enter(state)
   listen(pending.verifier)
-  channel?.postMessage(state);channel?.close()
+  if(!state.refresh)channel?.postMessage(state);channel?.close()
   ui('cloud').scrollIntoView({block:'center'})
  }
  const redirectParams=new URLSearchParams(location.search)
@@ -125,12 +192,13 @@
   history.replaceState(null,'',location.pathname)
   if(!code)note('链接失效，请重新发送。')
   else{
-   ui('sendCode').disabled=true
+   busy=true;cooldown()
    note('正在确认登录…')
-   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'没有找到本次登录请求。请回到 Safari 申请新邮件，长按新邮件里的链接，在原 Safari 中打开。':'登录验证未完成。请检查网络，确认打开的是最新邮件。')).finally(()=>ui('sendCode').disabled=false)
+   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'没有找到本次登录请求。请回到 Safari 申请新邮件，长按新邮件里的链接，在原 Safari 中打开。':'登录验证未完成。请检查网络，确认打开的是最新邮件。')).finally(()=>{busy=false;cooldown()})
   }
  }
  bind('logout',async()=>{
+  localStorage.removeItem(saved)
   localStorage.setItem('seu.pages.logout',crypto.randomUUID())
   localStorage.removeItem(pendingKey);channel?.close()
   const revoke=api('/auth/v1/logout?scope=local',{}).catch(()=>null)
@@ -191,7 +259,7 @@
   if(ticket!==epoch)return
   if(save(tasks))note(p.day+' · 已合并 '+tasks.length+' 项。')
  })
- window.addEventListener('storage',e=>{if(e.key==='seu.pages.logout'||!e.key){channel?.close();clearTab()}if(e.key===key||!e.key)load(date.value)})
+ window.addEventListener('storage',e=>{if(e.key===saved&&e.newValue){enter(JSON.parse(e.newValue));return}if(e.key==='seu.pages.logout'||!e.key||(e.key===saved&&!e.newValue)){channel?.close();clearTab()}if(e.key===key||!e.key)load(date.value)})
  window.addEventListener('online',()=>{if(user){reset();note('网络已恢复，请对比当天计划。')}})
 })()
 

@@ -35,7 +35,7 @@ label small{display:block}form{margin:15px 0}details{border-top:1px solid #d8e3d
 
 <details id="cloud" open><summary>计划同步 · <span id="badge">加载中</span></summary>
 <p id="notice" role="status">当前为离线版，计划只保存在本设备。</p>
-<div id="auth" hidden><input type="email" autocomplete="username" id="email" placeholder="个人邮箱"><button id="sendCode">发送登录链接</button><button id="checkAuth">检测连接</button><p>请用 Safari 发起登录。长按邮件中的链接，用同一 Safari 打开，避开邮箱内置浏览器。仅限已有账号。请勿转发。</p></div>
+<div id="auth" hidden><input type="email" autocomplete="username" id="email" placeholder="个人邮箱"><label><input style="width:22px;min-height:22px" type="checkbox" id="remember">在私人设备上记住登录</label><small>勾选后登录凭据保存在此浏览器，退出时清除。同一 GitHub Pages 域名下的网页共享存储。</small><br><button id="sendCode">发送登录链接</button><button id="checkAuth">检测连接</button><p>请用 Safari 发起登录。长按邮件中的链接，用同一 Safari 打开，避开邮箱内置浏览器。仅限已有账号。请勿转发。</p></div>
 <div id="actions" hidden><button id="compare">对比当天计划</button><button id="logout">退出</button></div>
 <div id="diff"></div><button hidden id="commit">确认合并</button>
 <p>仅同步选中日期的任务名、编号、时段和勾选。退出后本机副本仍保留，请仅在个人设备上使用。清除网站数据会丢失未同步内容。</p></details>
