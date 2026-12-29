@@ -15,7 +15,30 @@
   ui('auth').hidden=!!user;ui('actions').hidden=!user
   if(!user)note('仅限已有账号。登录后按日期核对。离线修改会留在本机。')
  }
+ const store='seu.pages.tab'
+ const pendingKey='seu.pages.pending'
+ let channel,expiry
+ function clearTab(){
+  clearTimeout(expiry);sessionStorage.removeItem(store);user=null;token='';session()
+ }
+ function enter(data){
+  if(!data?.uid||!data.access||!(data.until>Date.now())||data.uid!==localStorage.getItem('seu.pages.owner'))return
+  user=data.uid;token=data.access;sessionStorage.setItem(store,JSON.stringify(data))
+  clearTimeout(expiry);expiry=setTimeout(clearTab,data.until-Date.now())
+  session();note('已登录，可对比当天计划。')
+ }
+ function listen(v){
+  channel?.close()
+  if(!window.BroadcastChannel)return
+  channel=new BroadcastChannel('seu.daily.'+v)
+  channel.onmessage=e=>{if(!user)enter(e.data);channel.close()}
+ }
  session()
+ try{
+  enter(JSON.parse(sessionStorage.getItem(store)))
+  const waiting=JSON.parse(localStorage.getItem(pendingKey))
+  if(!user&&waiting?.expires>Date.now())listen(waiting.verifier)
+ }catch{}
  async function api(path,body){
   const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000)
   try{
@@ -56,7 +79,7 @@
      note(hint+'（'+[status,reason].filter(Boolean).join(' / ').concat(status?'':e.name)+'）')
      return
     }
-    if(e.message==='401'){token='';user=null;session()}
+    if(e.message==='401'){clearTab()}
     note(e.message==='409'?'另一台设备已更新，请重新对比。':e.message==='owner'?'本机已关联另一个账号，请使用原账号。':e.message==='401'?'登录失效，请重新登录。':e.message==='429'?'请求过于频繁，请稍后再试。':id==='sendCode'?'发送失败，请检查网络或邮件服务。':id==='login'?'请核对邮箱、验证码和网络。':'未能确认同步结果。请检查网络并重新对比，本机修改仍保留。')
    }finally{for(const b of ui('cloud').querySelectorAll('button'))b.disabled=false}
   }
@@ -77,7 +100,8 @@
   note('正在请求登录邮件…')
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
   localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,expires:Date.now()+3600000}))
-  note('请查看已注册邮箱，用当前浏览器打开最新登录链接。')
+  listen(verifier)
+  note('请查看已注册邮箱。在发起登录的浏览器打开邮件链接。')
  })
  async function receive(code){
   const pending=JSON.parse(localStorage.getItem('seu.pages.pending')||'null')
@@ -88,22 +112,29 @@
   const owner=localStorage.getItem('seu.pages.owner')
   if(owner&&owner!==data.user.id)throw Error('owner')
   localStorage.setItem('seu.pages.owner',data.user.id)
-  user=data.user.id;token=data.access_token;session()
+  const state={uid:data.user.id,access:data.access_token,until:Date.now()+Math.min(3600,Number(data.expires_in)||3600)*1000}
+  enter(state)
+  listen(pending.verifier)
+  channel?.postMessage(state);channel?.close()
+  ui('cloud').scrollIntoView({block:'center'})
  }
  const redirectParams=new URLSearchParams(location.search)
  const code=redirectParams.get('code')
  if(code||redirectParams.has('error')||location.hash.includes('error=')){
+  ui('cloud').scrollIntoView({block:'center'})
   history.replaceState(null,'',location.pathname)
   if(!code)note('链接失效，请重新发送。')
   else{
    ui('sendCode').disabled=true
    note('正在确认登录…')
-   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'请用请求邮件的浏览器打开链接，或重新发送。':'登录失败，请核对网络并重新发送链接。')).finally(()=>ui('sendCode').disabled=false)
+   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'没有找到本次登录请求。请回到 Safari 申请新邮件，长按新邮件里的链接，在原 Safari 中打开。':'登录验证未完成。请检查网络，确认打开的是最新邮件。')).finally(()=>ui('sendCode').disabled=false)
   }
  }
  bind('logout',async()=>{
+  localStorage.setItem('seu.pages.logout',crypto.randomUUID())
+  localStorage.removeItem(pendingKey);channel?.close()
   const revoke=api('/auth/v1/logout?scope=local',{}).catch(()=>null)
-  token='';user=null;session();ui('email').value=''
+  clearTab();ui('email').value=''
   await revoke
  })
  const path='/rest/v1/day_versions'
@@ -160,7 +191,7 @@
   if(ticket!==epoch)return
   if(save(tasks))note(p.day+' · 已合并 '+tasks.length+' 项。')
  })
- window.addEventListener('storage',e=>{if(e.key===key||!e.key)load(date.value)})
+ window.addEventListener('storage',e=>{if(e.key==='seu.pages.logout'||!e.key){channel?.close();clearTab()}if(e.key===key||!e.key)load(date.value)})
  window.addEventListener('online',()=>{if(user){reset();note('网络已恢复，请对比当天计划。')}})
 })()
 
