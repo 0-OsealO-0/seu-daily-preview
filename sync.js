@@ -162,7 +162,7 @@
   note('正在请求登录邮件…')
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
   localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,keep:ui('remember').checked,expires:Date.now()+3600000}))
-  waitMail(60);listen(verifier)
+  code=null;retry.hidden=true;waitMail(60);listen(verifier)
   note('请查看已注册邮箱。在发起登录的浏览器打开邮件链接。')
  })
  async function receive(code){
@@ -186,18 +186,34 @@
   ui('cloud').scrollIntoView({block:'center'})
  }
  const redirectParams=new URLSearchParams(location.search)
- const code=redirectParams.get('code')
- if(code||redirectParams.has('error')||location.hash.includes('error=')){
+ const hashParams=new URLSearchParams(location.hash.slice(1))
+ let code=redirectParams.get('code')||hashParams.get('code')
+ const retry=ui('retryReturn')
+ async function finishLogin(){
+  if(busy||!code)return
+  busy=true;cooldown();retry.hidden=true
+  note('正在确认登录…')
+  try{await receive(code);code=null}
+  catch(e){
+   if(e.message==='browser')note('没有找到本次登录请求。请在发起登录的同一浏览器中打开邮件，主屏幕应用和 Safari 可能分开存储。')
+   else if(e.message==='owner')note('本机已关联另一个账号。')
+   else if(e.name==='TypeError'||e.name==='AbortError'||/^5/.test(e.message)){
+    retry.hidden=false;note('验证连接中断。请先重试本次验证，无需重发邮件。')
+   }else note('登录未完成，请检查是否为最新邮件。错误标识 '+(e.reason||(/^\d+$/.test(e.message)?e.message:'验证失败')))
+  }finally{busy=false;cooldown()}
+ }
+ retry.onclick=finishLogin
+ if(code||['error','error_code','access_token'].some(k=>redirectParams.has(k)||hashParams.has(k))){
   ui('cloud').scrollIntoView({block:'center'})
   history.replaceState(null,'',location.pathname)
-  if(!code)note('链接失效，请重新发送。')
-  else{
-   busy=true;cooldown()
-   note('正在确认登录…')
-   receive(code).catch(e=>note(e.message==='owner'?'本机已关联另一个账号。':e.message==='browser'?'没有找到本次登录请求。请回到 Safari 申请新邮件，长按新邮件里的链接，在原 Safari 中打开。':'登录验证未完成。请检查网络，确认打开的是最新邮件。')).finally(()=>{busy=false;cooldown()})
-  }
+  if(code)finishLogin()
+  else note(hashParams.has('access_token')?'链接格式与当前登录方式不匹配。':'邮件链接已过期或已使用，请检查最新邮件。')
+ }else if(!user){
+  const pending=JSON.parse(localStorage.getItem(pendingKey)||'null')
+  if(pending?.expires>Date.now())note('正在等待邮件验证，此页没有收到登录回执。请用当前浏览器打开最新邮件中的原始链接。')
  }
  bind('logout',async()=>{
+  code=null;retry.hidden=true
   localStorage.removeItem(saved)
   localStorage.setItem('seu.pages.logout',crypto.randomUUID())
   localStorage.removeItem(pendingKey);channel?.close()
