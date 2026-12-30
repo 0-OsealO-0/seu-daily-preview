@@ -163,7 +163,7 @@
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
   localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,email:email.toLowerCase(),keep:ui('remember').checked,expires:Date.now()+3600000}))
   sessionStorage.removeItem(returnKey);code=null;retry.hidden=true;waitMail(60);listen(verifier)
-  ui('directBox').hidden=false
+  ui('directBox').hidden=false;erase();sessionStorage.removeItem(lastKey)
   note('请查看已注册邮箱。长按复制邮件链接，回到下方粘贴，点「在本页验证」。')
  })
  async function receive(code){
@@ -232,32 +232,67 @@
  if(!user&&pendingReturn?.expires>Date.now()){
   ui('directBox').hidden=false
   if(!code&&!resumable&&!location.hash&&!redirectParams.has('error')&&!redirectParams.has('code'))
-   note('还没有收到回执。可以复制未使用的原始邮件链接，在下方直接验证。')
+   note('已有登录请求，请在下方验证。')
  }
- window.addEventListener('pagehide',()=>{ui('mailLink').value=''})
- bind('direct',async()=>{
-  const raw=ui('mailLink').value.trim()
-  ui('mailLink').value=''
-  const pending=JSON.parse(localStorage.getItem(pendingKey)||'null')
-  if(!pending||pending.expires<Date.now()){note('本次请求已过期，请重新申请。');return}
-  const expected=pending.email||ui('email').value.trim().toLowerCase()
-  if(!expected){note('请先填写刚才申请登录的邮箱，再粘贴链接。');return}
-  let url
-  try{url=new URL(raw)}catch{}
-  const hash=url?.searchParams.get('token')
-  if(!url||url.origin!==cfg.url||url.pathname!=='/auth/v1/verify'||url.username||url.password||
-     url.searchParams.getAll('token').length!==1||!/^[-a-zA-Z0-9_]{32,256}$/.test(hash||'')||
-     !['magiclink','email'].includes(url.searchParams.get('type'))){
-   note('链接格式不符。请复制原邮件按钮的 Supabase 链接，不能使用邮箱中转地址或工作台网址。');return
+ const lastKey='seu.pages.lastCheck'
+ const field=ui('mailLink'),result=ui('directStatus')
+ function erase(){
+  field.value='';result.textContent='等待粘贴';ui('direct').textContent='在本页验证'
+ }
+ function report(text){
+  result.textContent=text
+  note('请查看验证按钮下方的结果。')
+  try{sessionStorage.setItem(lastKey,JSON.stringify({request:JSON.parse(localStorage.getItem(pendingKey)||'null')?.expires,text}))}catch{}
+ }
+ try{
+  const last=JSON.parse(sessionStorage.getItem(lastKey))
+  if(!user&&last&&pendingReturn&&last.request===pendingReturn.expires&&!code&&!resumable){
+   report(last.text==='正在验证…'?'上次验证被中断，未确认登录。':last.text)
   }
-  note('正在本页验证…')
+ }catch{}
+ function extract(raw){
+  try{
+   let u=new URL(raw.trim().replaceAll('&amp;','&'))
+   if(u.protocol!=='https:'||u.username||u.password)return
+   if(['mail.qq.com','wx.mail.qq.com','mail.qq.com.cn','w.mail.qq.com','weixin110.qq.com'].includes(u.hostname)){
+    const inner=['url','target','redirect_url'].map(k=>u.searchParams.get(k)).filter(Boolean)
+    if(inner.length!==1)return
+    u=new URL(inner[0])
+   }
+   if(u.origin!==cfg.url||u.pathname!=='/auth/v1/verify'||u.username||u.password)return
+   const hash=u.searchParams.get('token')
+   if(u.searchParams.getAll('token').length===1&&/^[-a-zA-Z0-9_]{32,256}$/.test(hash||'')&&
+     ['magiclink','email'].includes(u.searchParams.get('type')))return hash
+  }catch{}
+ }
+ function inspect(){
+  result.textContent=!field.value?'等待粘贴':extract(field.value)?'已识别本项目链接，点击验证。':'未识别原始登录链接，请检查是否复制了工作台网址或邮箱中转页。'
+ }
+ field.oninput=inspect
+ ui('eraseLink').onclick=erase
+ window.addEventListener('pagehide',erase)
+ bind('direct',async()=>{
+  let pending
+  try{pending=JSON.parse(localStorage.getItem(pendingKey)||'null')}catch{report('浏览器存储不可用。');return}
+  if(!pending||pending.expires<Date.now()){erase();report('请求已过期，请重新申请。');return}
+  const expected=pending.email||ui('email').value.trim().toLowerCase()
+  if(!expected){report('请先填写申请登录的邮箱。');return}
+  const hash=extract(field.value)
+  if(!hash){report('链接格式不符，未发送。请复制邮件中原始登录按钮的链接。');return}
+  report('正在验证…')
+  field.readOnly=true
   try{
    const data=await api('/auth/v1/verify',{type:'email',token_hash:hash})
-   if(data?.user?.email?.toLowerCase()!==expected){note('邮箱与本次请求不符，未登录。');return}
-   complete(data,pending);sessionStorage.removeItem(returnKey);code=null;retry.hidden=true
+   if(data?.user?.email?.toLowerCase()!==expected){erase();report('邮箱与请求不符。');return}
+   complete(data,pending);sessionStorage.removeItem(returnKey);sessionStorage.removeItem(lastKey);code=null;retry.hidden=true
   }catch(e){
-   note(e.reason==='otp_expired'?'链接已失效或已被使用，请勿重复打开。':e.message==='owner'?'设备已绑定其他账号。':e.name==='TypeError'||e.name==='AbortError'?'连接中断，请检测连接。':'验证未完成 · '+(e.reason||(/^\d+$/.test(e.message)?e.message:'请检查登录请求')))
-  }
+   if(['TypeError','AbortError'].includes(e.name)||/^5/.test(e.message)){
+    ui('direct').textContent='重试验证';report('连接中断，可直接重试验证，无需重发。')
+   }else{
+    erase()
+    report(e.reason==='otp_expired'?'链接已失效或已被使用。':e.message==='owner'?'设备已绑定其他账号。':'验证未完成 · '+(e.reason||(/^\d+$/.test(e.message)?e.message:'请检查浏览器存储')))
+   }
+  }finally{field.readOnly=false}
  })
  bind('logout',async()=>{
   sessionStorage.removeItem(returnKey);code=null;retry.hidden=true
