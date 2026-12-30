@@ -101,7 +101,7 @@
     error.reason=/^[a-z_]{3,55}$/.test(reason||'')?reason:''
     throw error
    }
-   if(path.startsWith('/auth/v1/otp?'))return null
+   if(path.startsWith('/auth/v1/recover?')||path.startsWith('/auth/v1/otp?'))return null
    return r.status===201||r.status===204?null:r.json()
   }finally{clearTimeout(timer)}
  }
@@ -150,6 +150,15 @@
   note('正在检测，不会发邮件…')
   const settings=await api('/auth/v1/settings')
   note(settings?.external?.email===true?'登录服务可达，邮箱登录已启用。收信仍需单独验证。':'服务可达，未确认邮箱登录已启用。')
+ })
+ bind('recover',async()=>{
+  const email=ui('email').value.trim()
+  if(!email||!ui('email').checkValidity())return note('请先输入注册邮箱。')
+  if(Number(localStorage.getItem(cool))>Date.now())return note('请稍后再试，或查看刚收到的邮件。')
+  try{
+   await api('/auth/v1/recover?redirect_to='+encodeURIComponent(new URL('./',location.href).href),{email})
+   waitMail(60);note('请查收重置密码邮件，在 Safari 打开最新邮件里的重置按钮。请勿转发。')
+  }catch(e){note(e.message==='429'?'发信受限，请稍后再试。':'发送未确认，请先查收邮件并检查网络。')}
  })
  const pwd=ui('password')
  pwd.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)ui('passwordLogin').click()}
@@ -235,7 +244,36 @@
   }finally{busy=false;cooldown()}
  }
  retry.onclick=finishLogin
- if(code||['error','error_code','access_token'].some(k=>redirectParams.has(k)||hashParams.has(k))){
+ let recovery=''
+ function clearRecovery(){
+  recovery='';ui('newPass').value='';ui('again').value='';ui('changePass').hidden=true
+ }
+ async function recoveryRequest(password){
+  const r=await fetch(cfg.url+'/auth/v1/user',{method:password?'PUT':'GET',headers:{apikey:cfg.public,Authorization:'Bearer '+recovery,'Content-Type':'application/json'},body:password?JSON.stringify({password}):undefined,redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(15000)})
+  if(!r.ok)throw Error(String(r.status))
+  return r.json()
+ }
+ bind('savePass',async()=>{
+  if(!recovery)return
+  const p=ui('newPass').value
+  if(p.length<10||p!==ui('again').value)return note('密码至少 10 位，两次输入需一致。')
+  try{
+   await recoveryRequest(p);clearRecovery();ui('auth').hidden=!!user
+   note('密码已设置。请用新密码登录。')
+  }catch(e){note(['400','422'].includes(e.message)?'请换一个更强且与旧密码不同的密码。':'设置未确认，请检查连接或重新申请重置邮件。')}
+ })
+ if(hashParams.get('type')==='recovery'&&hashParams.get('access_token')){
+  recovery=hashParams.get('access_token');history.replaceState(null,'',location.pathname)
+  ui('cloud').open=true;ui('cloud').scrollIntoView();note('正在核对重置请求…')
+  window.addEventListener('pagehide',clearRecovery)
+  recoveryRequest().then(account=>{
+   const owner=localStorage.getItem('seu.pages.owner')
+   if(!recovery||!account.email||!account.id||owner&&owner!==account.id)throw Error()
+   ui('resetAccount').textContent='设置密码 · '+account.email
+   ui('email').value=account.email;ui('auth').hidden=true;ui('changePass').hidden=false
+   note('请核对邮箱，只为你自己的账号设置密码。')
+  }).catch(()=>{clearRecovery();note('未能验证重置链接，请检查账号、有效期和网络。')})
+ }else if(code||['error','error_code','access_token'].some(k=>redirectParams.has(k)||hashParams.has(k))){
   ui('cloud').scrollIntoView({block:'center'})
   if(code&&pendingReturn)sessionStorage.setItem(returnKey,JSON.stringify({code,request:pendingReturn.expires,until:Date.now()+240000}))
   history.replaceState(null,'',location.pathname)

@@ -1,5 +1,5 @@
-const version='seu-pages-v19'
-const files=['./','./app.js?v=19','./art.js?v=19','./sync.js?v=19','./config.js?v=19','./app.webmanifest','./icon.png'].map(x=>new URL(x,self.registration.scope).href)
+const version='seu-pages-v20'
+const files=['./','./app.js?v=20','./art.js?v=20','./sync.js?v=20','./config.js?v=20','./app.webmanifest','./icon.png'].map(x=>new URL(x,self.registration.scope).href)
 self.oninstall=e=>e.waitUntil(caches.open(version).then(c=>c.addAll(files.map(url=>new Request(url,{cache:'reload'})))))
 self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
 self.onactivate=e=>e.waitUntil(self.clients.claim())
