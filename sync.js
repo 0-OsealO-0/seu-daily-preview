@@ -157,7 +157,7 @@
   if(Number(localStorage.getItem(cool))>Date.now())return note('请稍后再试，或查看刚收到的邮件。')
   try{
    await api('/auth/v1/recover?redirect_to='+encodeURIComponent(new URL('./',location.href).href),{email})
-   waitMail(60);note('请查收重置密码邮件，在 Safari 打开最新邮件里的重置按钮。请勿转发。')
+   waitMail(60);ui('resetHelp').open=true;note('请查收重置邮件，点重置按钮或在下方验证。')
   }catch(e){note(e.message==='429'?'发信受限，请稍后再试。':'发送未确认，请先查收邮件并检查网络。')}
  })
  const pwd=ui('password')
@@ -262,17 +262,43 @@
    note('密码已设置。请用新密码登录。')
   }catch(e){note(['400','422'].includes(e.message)?'请换一个更强且与旧密码不同的密码。':'设置未确认，请检查连接或重新申请重置邮件。')}
  })
- if(hashParams.get('type')==='recovery'&&hashParams.get('access_token')){
-  recovery=hashParams.get('access_token');history.replaceState(null,'',location.pathname)
+ async function beginReset(access,expected){
+  recovery=access
   ui('cloud').open=true;ui('cloud').scrollIntoView();note('正在核对重置请求…')
-  window.addEventListener('pagehide',clearRecovery)
-  recoveryRequest().then(account=>{
+  try{
+   const account=await recoveryRequest()
+   if(recovery!==access)return
    const owner=localStorage.getItem('seu.pages.owner')
-   if(!recovery||!account.email||!account.id||owner&&owner!==account.id)throw Error()
+   if(!account.email||!account.id||owner&&owner!==account.id||expected&&account.email.toLowerCase()!==expected)throw Error('account')
    ui('resetAccount').textContent='设置密码 · '+account.email
    ui('email').value=account.email;ui('auth').hidden=true;ui('changePass').hidden=false
    note('请核对邮箱，只为你自己的账号设置密码。')
-  }).catch(()=>{clearRecovery();note('未能验证重置链接，请检查账号、有效期和网络。')})
+   ui('changePass').scrollIntoView({block:'center'})
+  }catch(e){clearRecovery();note(e.message==='account'?'账号不匹配，未修改密码。':'未能验证重置链接，请检查有效期和网络。')}
+ }
+ const link=ui('resetLink')
+ window.addEventListener('pagehide',()=>{clearRecovery();link.value=''})
+ bind('verifyReset',async()=>{
+  const hint=ui('resetHint'),expected=ui('email').value.trim().toLowerCase()
+  if(!expected||!ui('email').checkValidity()){hint.textContent='请先在上方填入注册邮箱。';return}
+  const hash=extract(link.value,'recovery')
+  if(!hash){hint.textContent='没有找到重置凭证。只有首页地址无法设置密码，未发送任何信息。';return}
+  hint.textContent='正在验证…'
+  try{
+   const data=await api('/auth/v1/verify',{type:'recovery',token_hash:hash})
+   if(!data?.access_token)throw Error()
+   link.value='';hint.textContent=''
+   await beginReset(data.access_token,expected)
+  }catch(e){hint.textContent=e.reason==='otp_expired'?'重置链接已失效或已使用。':'验证未完成，请检查网络及邮件类型。'}
+ })
+ function handleReset(params){
+  if(params.get('type')!=='recovery'||!params.get('access_token'))return false
+  history.replaceState(null,'',location.pathname)
+  beginReset(params.get('access_token'))
+  return true
+ }
+ window.addEventListener('hashchange',()=>handleReset(new URLSearchParams(location.hash.slice(1))))
+ if(handleReset(hashParams)){
  }else if(code||['error','error_code','access_token'].some(k=>redirectParams.has(k)||hashParams.has(k))){
   ui('cloud').scrollIntoView({block:'center'})
   if(code&&pendingReturn)sessionStorage.setItem(returnKey,JSON.stringify({code,request:pendingReturn.expires,until:Date.now()+240000}))
@@ -307,7 +333,7 @@
    report(last.text==='正在验证…'?'上次验证被中断，未确认登录。':last.text)
   }
  }catch{}
- function extract(raw){
+ function extract(raw,kind){
   try{
    let u=new URL(raw.trim().replaceAll('&amp;','&'))
    if(u.protocol!=='https:'||u.username||u.password)return
@@ -319,7 +345,7 @@
    if(u.origin!==cfg.url||u.pathname!=='/auth/v1/verify'||u.username||u.password)return
    const hash=u.searchParams.get('token')
    if(u.searchParams.getAll('token').length===1&&/^[-a-zA-Z0-9_]{32,256}$/.test(hash||'')&&
-     ['magiclink','email'].includes(u.searchParams.get('type')))return hash
+     (kind?[kind]:['magiclink','email']).includes(u.searchParams.get('type')))return hash
   }catch{}
  }
  function inspect(){
