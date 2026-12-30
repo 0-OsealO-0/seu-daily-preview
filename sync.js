@@ -162,7 +162,7 @@
   note('正在请求登录邮件…')
   await api('/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{email,create_user:false,code_challenge:challenge,code_challenge_method:'s256'})
   localStorage.setItem('seu.pages.pending',JSON.stringify({verifier,keep:ui('remember').checked,expires:Date.now()+3600000}))
-  code=null;retry.hidden=true;waitMail(60);listen(verifier)
+  sessionStorage.removeItem(returnKey);code=null;retry.hidden=true;waitMail(60);listen(verifier)
   note('请查看已注册邮箱。在发起登录的浏览器打开邮件链接。')
  })
  async function receive(code){
@@ -185,16 +185,22 @@
   if(!state.refresh)channel?.postMessage(state);channel?.close()
   ui('cloud').scrollIntoView({block:'center'})
  }
+ const returnKey='seu.pages.return'
  const redirectParams=new URLSearchParams(location.search)
  const hashParams=new URLSearchParams(location.hash.slice(1))
  let code=redirectParams.get('code')||hashParams.get('code')
+ const savedReturn=JSON.parse(sessionStorage.getItem(returnKey)||'null')
+ const pendingReturn=JSON.parse(localStorage.getItem(pendingKey)||'null')
+ const resumable=savedReturn&&pendingReturn&&savedReturn.until>Date.now()&&savedReturn.request===pendingReturn.expires
+ if(!resumable)sessionStorage.removeItem(returnKey)
  const retry=ui('retryReturn')
  async function finishLogin(){
   if(busy||!code)return
   busy=true;cooldown();retry.hidden=true
   note('正在确认登录…')
-  try{await receive(code);code=null}
+  try{await receive(code);code=null;sessionStorage.removeItem(returnKey)}
   catch(e){
+   if(!['TypeError','AbortError'].includes(e.name)&&!/^5/.test(e.message))sessionStorage.removeItem(returnKey)
    if(e.message==='browser')note('没有找到本次登录请求。请在发起登录的同一浏览器中打开邮件，主屏幕应用和 Safari 可能分开存储。')
    else if(e.message==='owner')note('本机已关联另一个账号。')
    else if(e.name==='TypeError'||e.name==='AbortError'||/^5/.test(e.message)){
@@ -205,15 +211,19 @@
  retry.onclick=finishLogin
  if(code||['error','error_code','access_token'].some(k=>redirectParams.has(k)||hashParams.has(k))){
   ui('cloud').scrollIntoView({block:'center'})
+  if(code&&pendingReturn)sessionStorage.setItem(returnKey,JSON.stringify({code,request:pendingReturn.expires,until:Date.now()+240000}))
   history.replaceState(null,'',location.pathname)
   if(code)finishLogin()
   else note(hashParams.has('access_token')?'链接格式与当前登录方式不匹配。':'邮件链接已过期或已使用，请检查最新邮件。')
- }else if(!user){
-  const pending=JSON.parse(localStorage.getItem(pendingKey)||'null')
-  if(pending?.expires>Date.now())note('正在等待邮件验证，此页没有收到登录回执。请用当前浏览器打开最新邮件中的原始链接。')
+ }else if(!user&&resumable){
+  code=savedReturn.code;retry.hidden=false
+  note('上次验证被中断，可直接重试，无需重发邮件。')
+ }else if(!user&&pendingReturn?.expires>Date.now()){
+  ui('remember').checked=!!pendingReturn.keep
+  note('登录请求仍在，但没有收到回执。请从邮件长按复制原始登录链接，粘贴到当前 Safari 标签页的地址栏打开。请勿分享链接。')
  }
  bind('logout',async()=>{
-  code=null;retry.hidden=true
+  sessionStorage.removeItem(returnKey);code=null;retry.hidden=true
   localStorage.removeItem(saved)
   localStorage.setItem('seu.pages.logout',crypto.randomUUID())
   localStorage.removeItem(pendingKey);channel?.close()

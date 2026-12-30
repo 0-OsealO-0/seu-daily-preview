@@ -1,5 +1,5 @@
-const version='seu-pages-v14'
-const files=['./','./app.js?v=14','./art.js?v=14','./sync.js?v=14','./config.js?v=14','./app.webmanifest','./icon.png'].map(x=>new URL(x,self.registration.scope).href)
+const version='seu-pages-v15'
+const files=['./','./app.js?v=15','./art.js?v=15','./sync.js?v=15','./config.js?v=15','./app.webmanifest','./icon.png'].map(x=>new URL(x,self.registration.scope).href)
 self.oninstall=e=>e.waitUntil(caches.open(version).then(c=>c.addAll(files.map(url=>new Request(url,{cache:'reload'})))))
 self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
 self.onactivate=e=>e.waitUntil(self.clients.claim())
@@ -8,7 +8,12 @@ self.onfetch=e=>{
  if(e.request.method!=='GET')return
  const shell=u.origin+u.pathname===files[0]&&e.request.mode==='navigate'
  if(shell&&(u.searchParams.has('code')||u.searchParams.has('error'))){
-  e.respondWith(caches.open(version).then(async c=>(await c.match(files[0]))||fetch(e.request)))
+  // A synthetic document keeps the navigation URL, without sending its code to the static host.
+  e.respondWith((async()=>{
+   const c=await caches.open(version)
+   const html=await c.match(files[0])||await fetch(files[0],{cache:'no-store'})
+   return new Response(await html.text(),{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'no-referrer'}})
+  })())
  }else if(shell){
   e.respondWith((async()=>{
    const c=await caches.open(version)
