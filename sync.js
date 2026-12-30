@@ -151,6 +151,24 @@
   const settings=await api('/auth/v1/settings')
   note(settings?.external?.email===true?'登录服务可达，邮箱登录已启用。收信仍需单独验证。':'服务可达，未确认邮箱登录已启用。')
  })
+ const pwd=ui('password')
+ pwd.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)ui('passwordLogin').click()}
+ window.addEventListener('pagehide',()=>{pwd.value=''})
+ bind('passwordLogin',async ticket=>{
+  const email=ui('email').value.trim().toLowerCase(),keep=ui('remember').checked
+  if(!email||!ui('email').checkValidity()||!pwd.value){note('请输入已注册邮箱和东南日课密码。');return}
+  note('正在登录…')
+  try{
+   const data=await api('/auth/v1/token?grant_type=password',{email,password:pwd.value})
+   if(ticket!==epoch||user)return
+   if(data?.user?.email?.toLowerCase()!==email)throw Error('changed')
+   complete(data,{keep,passwordLogin:true})
+   sessionStorage.removeItem(returnKey);sessionStorage.removeItem(lastKey);code=null;retry.hidden=true
+  }catch(e){
+   if(ticket!==epoch)return
+   note(e.message==='owner'?'本机已关联另一个账号。':e.message==='429'?'尝试过多，请稍后再试。':e.reason==='email_not_confirmed'?'邮箱尚未确认。':e.reason==='invalid_credentials'||e.message==='400'?'邮箱或密码不正确，或尚未设置密码。':e.name==='TypeError'||e.name==='AbortError'?'连接失败，请检测网络。':'登录未完成，请检查浏览器存储和账号状态。')
+  }finally{pwd.value=''}
+ })
  bind('sendCode',async ticket=>{
   const email=ui('email').value.trim()
   if(!email||!ui('email').checkValidity()){note('请填写有效邮箱。');return}
@@ -173,7 +191,7 @@
   complete(data,pending)
  }
  function complete(data,pending){
-  if(JSON.parse(localStorage.getItem(pendingKey)||'null')?.verifier!==pending.verifier)throw Error('changed')
+  if(!pending.passwordLogin&&JSON.parse(localStorage.getItem(pendingKey)||'null')?.verifier!==pending.verifier)throw Error('changed')
   if(!data?.user?.id||!data.access_token)throw Error()
   const owner=localStorage.getItem('seu.pages.owner')
   if(owner&&owner!==data.user.id)throw Error('owner')
@@ -188,6 +206,7 @@
   }
   localStorage.removeItem(cool)
   enter(state)
+  if(pending.passwordLogin){channel?.close();return}
   listen(pending.verifier)
   if(!state.refresh)channel?.postMessage(state);channel?.close()
   ui('cloud').scrollIntoView({block:'center'})
@@ -227,7 +246,7 @@
   note('上次验证被中断，可直接重试，无需重发邮件。')
  }else if(!user&&pendingReturn?.expires>Date.now()){
   ui('remember').checked=!!pendingReturn.keep
-  note('登录请求仍在，但没有收到回执。请从邮件长按复制原始登录链接，粘贴到当前 Safari 标签页的地址栏打开。请勿分享链接。')
+  note('可以直接使用东南日课密码登录。')
  }
  if(!user&&pendingReturn?.expires>Date.now()){
   ui('directBox').hidden=false
